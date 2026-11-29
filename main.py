@@ -1,102 +1,84 @@
 #!/usr/bin/env python3
-"""Graded program for the news-image-20261129 entry (standard library only).
+"""Copy the finished front page into /output, byte for byte.
 
-The front page itself is drawn by render.py (Pillow, run locally); the
-committed entry.png is its output.  This program only proves that the
-committed PNG is complete and copies it, byte for byte, to the output
-directory the grader provides:
+Standard library only: the grader has no Pillow, so this file does no
+rendering at all. It validates that entry.png is a well-formed PNG
+(signature, chunk structure, CRCs, IHDR first, IEND last) and then copies
+it unchanged to /output/entry.png.
 
-    python3 main.py        # writes $MAKEFUN_OUTPUT_DIR/entry.png
-
-It installs nothing and reads no network.  Exit code 0 means the PNG was
-validated and copied; any problem exits non-zero with a message on stderr.
+Usage: python3 main.py
 """
 
 import os
 import struct
 import sys
 import zlib
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCE = os.path.join(HERE, "entry.png")
+HERE = Path(__file__).resolve().parent
+ENTRY = HERE / "entry.png"
+OUT_DIR = Path("/output")
+OUT_PATH = OUT_DIR / "entry.png"
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def fail(message):
-    print("main.py: " + message, file=sys.stderr)
-    return 1
-
-
-def read_png(path):
-    """Read path and check it is a complete, well-formed PNG.
-
-    Returns the raw bytes.  Every chunk header must fit inside the file,
-    every chunk CRC must match, and the stream must end with IEND.
-    """
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError as exc:
-        raise ValueError("cannot read %s: %s" % (path, exc))
+def check_png(data):
+    """Raise ValueError if `data` is not a well-formed PNG."""
     if len(data) < 8 or data[:8] != PNG_SIGNATURE:
-        raise ValueError("not a PNG file (bad signature)")
+        raise ValueError("not a PNG: bad 8-byte signature")
     pos = 8
-    saw_ihdr = False
+    first = True
     saw_iend = False
-    width = height = None
     while pos < len(data):
         if pos + 8 > len(data):
             raise ValueError("truncated chunk header at offset %d" % pos)
-        length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
-        end = pos + 8 + length + 4
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8]
+        end = pos + 12 + length
         if end > len(data):
-            raise ValueError("truncated %s chunk at offset %d"
-                             % (ctype.decode("latin-1"), pos))
-        body = data[pos + 8:pos + 8 + length]
-        stored_crc, = struct.unpack(">I", data[pos + 8 + length:end])
-        actual_crc = zlib.crc32(ctype + body) & 0xFFFFFFFF
+            raise ValueError("truncated %s chunk" % ctype.decode("latin-1"))
+        payload = data[pos + 8:pos + 8 + length]
+        stored_crc = struct.unpack(">I", data[pos + 8 + length:end])[0]
+        actual_crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
         if stored_crc != actual_crc:
-            raise ValueError("bad CRC in %s chunk"
-                             % ctype.decode("latin-1"))
-        if ctype == b"IHDR":
-            if saw_ihdr:
-                raise ValueError("duplicate IHDR chunk")
-            saw_ihdr = True
-            width, height = struct.unpack(">II", body[:8])
+            raise ValueError("bad CRC in %s chunk" % ctype.decode("latin-1"))
+        if first:
+            if ctype != b"IHDR":
+                raise ValueError("first chunk is not IHDR")
+            if length != 13:
+                raise ValueError("IHDR has wrong length")
+            width, height = struct.unpack(">II", payload[:8])
+            if width != 1024 or height != 1024:
+                raise ValueError("expected 1024x1024, got %dx%d"
+                                 % (width, height))
+            first = False
         if ctype == b"IEND":
-            saw_iend = True
             if end != len(data):
-                raise ValueError("trailing bytes after IEND")
+                raise ValueError("data after IEND")
+            saw_iend = True
             break
         pos = end
-    if not saw_ihdr:
-        raise ValueError("missing IHDR chunk")
     if not saw_iend:
-        raise ValueError("missing IEND chunk (truncated PNG)")
-    if (width, height) != (1024, 1024):
-        raise ValueError("entry.png is %dx%d, expected 1024x1024"
-                         % (width, height))
-    return data
+        raise ValueError("missing IEND chunk")
+    return True
 
 
 def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or os.path.join(
-        HERE, "output")
+    if not ENTRY.exists():
+        print("entry.png not found next to main.py", file=sys.stderr)
+        return 1
+    data = ENTRY.read_bytes()
     try:
-        data = read_png(SOURCE)
+        check_png(data)
     except ValueError as exc:
-        return fail(str(exc))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, "entry.png")
-        with open(out_path, "wb") as handle:
-            handle.write(data)
-    except OSError as exc:
-        return fail("cannot write output: %s" % exc)
-    print("main.py: copied %d bytes to %s" % (len(data), out_path))
+        print("entry.png failed validation: %s" % exc, file=sys.stderr)
+        return 1
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    OUT_PATH.write_bytes(data)
+    print("copied %d bytes to %s" % (len(data), OUT_PATH))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
